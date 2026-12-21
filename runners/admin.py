@@ -36,5 +36,19 @@ class RuntimeAdmin(admin.ModelAdmin):
     ]
 
 
+class LibraryAdmin(admin.ModelAdmin):
+    list_display = (
+        "soname",
+        "version",
+        "architecture",
+        "source_distribution",
+        "source_package",
+        "created_at",
+    )
+    list_filter = ("architecture", "source_distribution")
+    search_fields = ("soname", "source_package")
+
+
 admin.site.register(models.Runner, RunnerAdmin)
 admin.site.register(models.Runtime, RuntimeAdmin)
+admin.site.register(models.Library, LibraryAdmin)

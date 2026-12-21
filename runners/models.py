@@ -7,6 +7,7 @@ ARCH_CHOICES = (
     ("i386", "32 bit"),
     ("x86_64", "64 bit"),
     ("armv7", "ARM"),
+    ("aarch64", "ARM 64 bit"),
     ("all", "All"),
 )
 
@@ -77,12 +78,23 @@ class Runner(models.Model):
         return sorted(self.runner_versions.for_client(client_version_number), key=version_key)
 
 
+class RunnerRuntime(models.TextChoices):
+    """Environments a runner build is made to run in"""
+
+    HOST = "host", "Host system"
+    STEAMRT3 = "steamrt3", "Steam Linux Runtime 3 (sniper)"
+    STEAMRT4 = "steamrt4", "Steam Linux Runtime 4"
+
+
 class RunnerVersion(models.Model):
     runner = models.ForeignKey(Runner, related_name="runner_versions", on_delete=models.CASCADE)
     version = models.CharField(max_length=32)
     architecture = models.CharField(max_length=8, choices=ARCH_CHOICES, default="x86_64")
     url = models.URLField(blank=True)
     default = models.BooleanField(default=False)
+    runtime = models.CharField(
+        max_length=16, choices=RunnerRuntime.choices, default=RunnerRuntime.HOST
+    )
     # Restrict versions to clients at or above the given version
     min_version = models.IntegerField(default=NO_VERSION_LIMIT)
     # Restrict versions to clients up to and including the given version
@@ -138,3 +150,29 @@ class RuntimeComponent(models.Model):
 
     def __str__(self):
         return str(self.filename)
+
+
+class Library(models.Model):
+    """Shared library that installers can request for a game"""
+
+    soname = models.CharField(max_length=128)
+    version = models.CharField(max_length=64)
+    architecture = models.CharField(max_length=8, choices=ARCH_CHOICES)
+    url = models.URLField()
+    sha256 = models.CharField(max_length=64)
+    # Distribution package the file was extracted from
+    source_distribution = models.CharField(max_length=64, blank=True)
+    source_package = models.CharField(max_length=128, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("soname", "architecture", "-created_at")
+        verbose_name_plural = "libraries"
+        constraints = [
+            models.UniqueConstraint(
+                fields=("soname", "version", "architecture"), name="unique_library_build"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.soname} {self.version} ({self.architecture})"

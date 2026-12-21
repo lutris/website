@@ -162,6 +162,78 @@ class TestRunnerVersionClientVersionLimits(TestCase):
         self.assertEqual(self.get_detail_versions(""), everything)
 
 
+class TestRunnerVersionRuntime(TestCase):
+    USER_AGENT = "Lutris 0.5.24"
+
+    def setUp(self):
+        self.runner = models.Runner.objects.create(name="Dolphin", slug="dolphin")
+
+    def get_default_version(self):
+        response = self.client.get(reverse("runtime_versions"), HTTP_USER_AGENT=self.USER_AGENT)
+        (version,) = response.json()["runners"]["dolphin"]
+        return version
+
+    def test_builds_run_on_the_host_unless_stated_otherwise(self):
+        models.RunnerVersion.objects.create(runner=self.runner, version="1.0", default=True)
+        self.assertEqual(self.get_default_version()["runtime"], models.RunnerRuntime.HOST)
+
+    def test_build_runtime_is_exposed(self):
+        models.RunnerVersion.objects.create(
+            runner=self.runner,
+            version="2.0",
+            default=True,
+            runtime=models.RunnerRuntime.STEAMRT4,
+        )
+        self.assertEqual(self.get_default_version()["runtime"], models.RunnerRuntime.STEAMRT4)
+        response = self.client.get(reverse("runner_detail", kwargs={"slug": "dolphin"}))
+        (version,) = response.json()["versions"]
+        self.assertEqual(version["runtime"], models.RunnerRuntime.STEAMRT4)
+
+
+class TestLibraryApi(TestCase):
+    PNG = "libpng12.so.0"
+    GCRYPT = "libgcrypt.so.11"
+    OLD_PNG_VERSION = "1.2.50"
+    NEW_PNG_VERSION = "1.2.54"
+
+    def setUp(self):
+        for soname, version, architecture in (
+            (self.PNG, self.OLD_PNG_VERSION, "i386"),
+            (self.PNG, self.NEW_PNG_VERSION, "i386"),
+            (self.PNG, self.NEW_PNG_VERSION, "x86_64"),
+            (self.GCRYPT, "1.5.3", "i386"),
+        ):
+            models.Library.objects.create(
+                soname=soname,
+                version=version,
+                architecture=architecture,
+                url=f"https://example.com/{architecture}/{version}/{soname}",
+                sha256="0" * 64,
+            )
+
+    def get_libraries(self, **params):
+        response = self.client.get(reverse("library_list"), params)
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_lists_all_libraries(self):
+        self.assertEqual(len(self.get_libraries()), 4)
+
+    def test_filters_by_sonames_and_architecture(self):
+        libraries = self.get_libraries(soname=f"{self.PNG},{self.GCRYPT}", architecture="i386")
+        self.assertEqual({lib["architecture"] for lib in libraries}, {"i386"})
+        self.assertEqual([lib["soname"] for lib in libraries], [self.GCRYPT, self.PNG, self.PNG])
+
+    def test_most_recent_build_comes_first(self):
+        libraries = self.get_libraries(soname=self.PNG, architecture="i386")
+        self.assertEqual(
+            [lib["version"] for lib in libraries], [self.NEW_PNG_VERSION, self.OLD_PNG_VERSION]
+        )
+
+    def test_unknown_soname_returns_nothing(self):
+        self.assertEqual(self.get_libraries(soname="libnope.so.1"), [])
+
+
 class TestClientVersion(TestCase):
     def test_client_user_agent(self):
         self.assertEqual(get_client_version_number("Lutris 0.5.22"), 5022000)

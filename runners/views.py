@@ -11,9 +11,10 @@ from rest_framework.response import Response
 
 from common.permissions import IsAdminOrReadOnly
 from hardware.models import get_hardware_features
-from runners.models import Runner, RunnerVersion, Runtime, RuntimeComponent
+from runners.models import Library, Runner, RunnerVersion, Runtime, RuntimeComponent
 from runners.serializers import (
     CLIENT_VERSION_CONTEXT,
+    LibrarySerializer,
     RunnerSerializer,
     RuntimeDetailSerializer,
     RuntimeSerializer,
@@ -261,6 +262,7 @@ class RuntimeVersions(views.APIView):
                     "version": version.version,
                     "url": version.url,
                     "architecture": version.architecture,
+                    "runtime": version.runtime,
                 }
                 for version in runner.runner_versions.filter(default=True).for_client(
                     client_version_number
@@ -292,3 +294,26 @@ class RuntimeVersions(views.APIView):
                 "versioned": runtime.versioned,
             }
         return Response(response)
+
+
+class LibraryListView(generics.ListAPIView):
+    """List the shared libraries available to installers. Filter with a comma
+    separated list of sonames and an architecture; for a given soname and
+    architecture, the most recent build comes first."""
+
+    SONAME_PARAM = "soname"
+    ARCHITECTURE_PARAM = "architecture"
+    SONAME_SEPARATOR = ","
+
+    serializer_class = LibrarySerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        queryset = Library.objects.all()
+        sonames = self.request.GET.get(self.SONAME_PARAM)
+        if sonames:
+            queryset = queryset.filter(soname__in=sonames.split(self.SONAME_SEPARATOR))
+        architecture = self.request.GET.get(self.ARCHITECTURE_PARAM)
+        if architecture:
+            queryset = queryset.filter(architecture=architecture)
+        return queryset

@@ -31,6 +31,7 @@ urlpatterns = [
     path("api/hardware", include("hardware.urls")),
     path("api/runners", include("runners.runner_urls")),
     path("api/runtimes", include("runners.runtime_urls")),
+    path("api/libraries", include("runners.library_urls")),
     path("api/games", include("games.urls.games")),
     path("api/regressions", include("games.urls.regressions")),
     path("api/installers", include("games.urls.installers")),
