@@ -26,6 +26,7 @@ class RuntimeAdmin(admin.ModelAdmin):
         "versioned",
         "version",
         "min_version",
+        "max_version",
         "created_at",
     )
     model = models.Runtime

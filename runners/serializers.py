@@ -3,6 +3,8 @@ from rest_framework import serializers
 
 from .models import Runner, RunnerVersion, Runtime, RuntimeComponent
 
+CLIENT_VERSION_CONTEXT = "client_version_number"
+
 
 class RunnerVersionSerializer(serializers.ModelSerializer):
     class Meta:
@@ -11,11 +13,15 @@ class RunnerVersionSerializer(serializers.ModelSerializer):
 
 
 class RunnerSerializer(serializers.ModelSerializer):
-    versions = RunnerVersionSerializer(many=True)
+    versions = serializers.SerializerMethodField()
 
     class Meta:
         model = Runner
         fields = ("name", "slug", "icon", "website", "versions")
+
+    def get_versions(self, runner):
+        versions = runner.get_versions(self.context.get(CLIENT_VERSION_CONTEXT, 0))
+        return RunnerVersionSerializer(versions, many=True).data
 
 
 class RuntimeSerializer(serializers.ModelSerializer):

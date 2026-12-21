@@ -11,6 +11,23 @@ ARCH_CHOICES = (
 )
 
 
+NO_VERSION_LIMIT = 0
+
+
+class ClientVersionQuerySet(models.QuerySet):
+    """Queryset for models delivered to a range of client versions,
+    bounded by their min_version and max_version fields."""
+
+    def for_client(self, version_number):
+        """Restrict to the items delivered to a client of the given version number.
+        Requests that don't come from a Lutris client (version 0) get everything."""
+        if not version_number:
+            return self
+        return self.filter(min_version__lte=version_number).filter(
+            models.Q(max_version=NO_VERSION_LIMIT) | models.Q(max_version__gte=version_number)
+        )
+
+
 class Runner(models.Model):
     """Model definition for the runners"""
 
@@ -38,6 +55,11 @@ class Runner(models.Model):
 
     @property
     def versions(self):
+        return self.get_versions()
+
+    def get_versions(self, client_version_number=0):
+        """Return the versions delivered to a client, sorted by version number"""
+
         def version_key(runner_version):
             version = runner_version.version
             version_match = re.search(r"(\d[\d\.]+\d)", version)
@@ -52,7 +74,7 @@ class Runner(models.Model):
             version.append(suffix)
             return version
 
-        return sorted(self.runner_versions.all(), key=version_key)
+        return sorted(self.runner_versions.for_client(client_version_number), key=version_key)
 
 
 class RunnerVersion(models.Model):
@@ -61,6 +83,12 @@ class RunnerVersion(models.Model):
     architecture = models.CharField(max_length=8, choices=ARCH_CHOICES, default="x86_64")
     url = models.URLField(blank=True)
     default = models.BooleanField(default=False)
+    # Restrict versions to clients at or above the given version
+    min_version = models.IntegerField(default=NO_VERSION_LIMIT)
+    # Restrict versions to clients up to and including the given version
+    max_version = models.IntegerField(default=NO_VERSION_LIMIT)
+
+    objects = ClientVersionQuerySet.as_manager()
 
     class Meta:
         ordering = ("version", "architecture")
@@ -83,7 +111,12 @@ class Runtime(models.Model):
     enabled = models.BooleanField(default=True)
     version = models.CharField(max_length=32, default="", blank=True)
     versioned = models.BooleanField(default=False)  # Store each version in its own folder
-    min_version = models.IntegerField(default=0)  # Restrict runtimes to client above given version
+    # Restrict runtimes to clients at or above the given version
+    min_version = models.IntegerField(default=NO_VERSION_LIMIT)
+    # Restrict runtimes to clients up to and including the given version
+    max_version = models.IntegerField(default=NO_VERSION_LIMIT)
+
+    objects = ClientVersionQuerySet.as_manager()
 
     class Meta:
         ordering = ("-created_at",)

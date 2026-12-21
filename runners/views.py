@@ -13,6 +13,7 @@ from common.permissions import IsAdminOrReadOnly
 from hardware.models import get_hardware_features
 from runners.models import Runner, RunnerVersion, Runtime, RuntimeComponent
 from runners.serializers import (
+    CLIENT_VERSION_CONTEXT,
     RunnerSerializer,
     RuntimeDetailSerializer,
     RuntimeSerializer,
@@ -31,6 +32,11 @@ class RunnerListView(generics.ListAPIView):
     filter_backends = (filters.SearchFilter,)
     search_fields = ("name",)
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context[CLIENT_VERSION_CONTEXT] = get_request_client_version_number(self.request)
+        return context
+
 
 class RunnerDetailView(generics.RetrieveUpdateAPIView):
     serializer_class = RunnerSerializer
@@ -42,7 +48,10 @@ class RunnerDetailView(generics.RetrieveUpdateAPIView):
             runner = Runner.objects.get(slug=slug)
         except Runner.DoesNotExist:
             return Response(status=404)
-        serializer = RunnerSerializer(runner)
+        serializer = RunnerSerializer(
+            runner,
+            context={CLIENT_VERSION_CONTEXT: get_request_client_version_number(request)},
+        )
         return Response(serializer.data)
 
 
@@ -117,6 +126,12 @@ def get_client_version_number(user_agent):
         raise ClientTooOld from ex
 
 
+def get_request_client_version_number(request):
+    """Return the version number of the Lutris client sending the request,
+    or 0 if the request doesn't identify itself as a Lutris client"""
+    return get_client_version_number(request.META.get("HTTP_USER_AGENT", ""))
+
+
 class RuntimeListView(generics.ListCreateAPIView):
     serializer_class = RuntimeSerializer
     parser_classes = (MultiPartParser, FormParser)
@@ -132,9 +147,7 @@ class RuntimeListView(generics.ListCreateAPIView):
         if version_number and version_number < 5011000:
             raise ClientTooOld
 
-        queryset = Runtime.objects.all()
-        if version_number:
-            queryset = queryset.filter(min_version__lte=version_number)
+        queryset = Runtime.objects.for_client(version_number)
         filter_enabled = self.request.GET.get("enabled")
         if filter_enabled:
             return queryset.filter(enabled=True)
@@ -249,15 +262,11 @@ class RuntimeVersions(views.APIView):
                     "url": version.url,
                     "architecture": version.architecture,
                 }
-                for version in runner.runner_versions.filter(default=True)
+                for version in runner.runner_versions.filter(default=True).for_client(
+                    client_version_number
+                )
             ]
-        for runtime in Runtime.objects.filter(enabled=True):
-            if (
-                client_version_number
-                and runtime.min_version
-                and client_version_number < runtime.min_version
-            ):
-                continue
+        for runtime in Runtime.objects.filter(enabled=True).for_client(client_version_number):
             if (not hw_support["vulkan"] or not hw_support["directx_11"]) and (
                 runtime.name.startswith("dxvk") or runtime.name == "vkd3d"
             ):

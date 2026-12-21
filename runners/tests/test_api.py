@@ -67,6 +67,101 @@ class TestRuntimeApi(TestCase):
         self.assertEqual(response.status_code, 404)
 
 
+class TestRuntimeClientVersionLimits(TestCase):
+    OLD_CLIENT = "Lutris 0.5.22"
+    CUTOFF_CLIENT = "Lutris 0.5.23"
+    NEW_CLIENT = "Lutris 0.5.24"
+
+    def setUp(self):
+        cutoff = get_client_version_number(self.CUTOFF_CLIENT)
+        models.Runtime.objects.create(name="unlimited")
+        models.Runtime.objects.create(name="legacy", max_version=cutoff)
+        models.Runtime.objects.create(name="modern", min_version=cutoff)
+
+    def get_listed_names(self, user_agent):
+        response = self.client.get(reverse("runtime_list"), HTTP_USER_AGENT=user_agent)
+        self.assertEqual(response.status_code, 200)
+        return {runtime["name"] for runtime in response.json()}
+
+    def get_version_names(self, user_agent):
+        response = self.client.get(reverse("runtime_versions"), HTTP_USER_AGENT=user_agent)
+        self.assertEqual(response.status_code, 200)
+        return set(response.json()["runtimes"])
+
+    def test_old_clients_keep_legacy_runtimes(self):
+        expected = {"unlimited", "legacy"}
+        self.assertEqual(self.get_listed_names(self.OLD_CLIENT), expected)
+        self.assertEqual(self.get_version_names(self.OLD_CLIENT), expected)
+
+    def test_limits_are_inclusive(self):
+        expected = {"unlimited", "legacy", "modern"}
+        self.assertEqual(self.get_listed_names(self.CUTOFF_CLIENT), expected)
+        self.assertEqual(self.get_version_names(self.CUTOFF_CLIENT), expected)
+
+    def test_new_clients_dont_get_legacy_runtimes(self):
+        expected = {"unlimited", "modern"}
+        self.assertEqual(self.get_listed_names(self.NEW_CLIENT), expected)
+        self.assertEqual(self.get_version_names(self.NEW_CLIENT), expected)
+
+    def test_other_user_agents_get_everything(self):
+        expected = {"unlimited", "legacy", "modern"}
+        self.assertEqual(self.get_listed_names("curl/8.9.1"), expected)
+        self.assertEqual(self.get_version_names("curl/8.9.1"), expected)
+
+
+class TestRunnerVersionClientVersionLimits(TestCase):
+    OLD_CLIENT = "Lutris 0.5.22"
+    CUTOFF_CLIENT = "Lutris 0.5.23"
+    NEW_CLIENT = "Lutris 0.5.24"
+    LEGACY_BUILD = "1.0"
+    MODERN_BUILD = "2.0"
+
+    def setUp(self):
+        cutoff = get_client_version_number(self.CUTOFF_CLIENT)
+        after_cutoff = get_client_version_number(self.NEW_CLIENT)
+        runner = models.Runner.objects.create(name="Dolphin", slug="dolphin")
+        models.RunnerVersion.objects.create(
+            runner=runner, version=self.LEGACY_BUILD, default=True, max_version=cutoff
+        )
+        models.RunnerVersion.objects.create(
+            runner=runner, version=self.MODERN_BUILD, default=True, min_version=after_cutoff
+        )
+
+    def get_default_versions(self, user_agent):
+        response = self.client.get(reverse("runtime_versions"), HTTP_USER_AGENT=user_agent)
+        self.assertEqual(response.status_code, 200)
+        return [version["version"] for version in response.json()["runners"]["dolphin"]]
+
+    def get_detail_versions(self, user_agent):
+        response = self.client.get(
+            reverse("runner_detail", kwargs={"slug": "dolphin"}), HTTP_USER_AGENT=user_agent
+        )
+        self.assertEqual(response.status_code, 200)
+        return [version["version"] for version in response.json()["versions"]]
+
+    def get_listed_versions(self, user_agent):
+        response = self.client.get(reverse("runner_list"), HTTP_USER_AGENT=user_agent)
+        self.assertEqual(response.status_code, 200)
+        (runner,) = response.json()["results"]
+        return [version["version"] for version in runner["versions"]]
+
+    def test_old_clients_keep_legacy_builds(self):
+        for user_agent in (self.OLD_CLIENT, self.CUTOFF_CLIENT):
+            self.assertEqual(self.get_default_versions(user_agent), [self.LEGACY_BUILD])
+            self.assertEqual(self.get_detail_versions(user_agent), [self.LEGACY_BUILD])
+            self.assertEqual(self.get_listed_versions(user_agent), [self.LEGACY_BUILD])
+
+    def test_new_clients_only_get_modern_builds(self):
+        self.assertEqual(self.get_default_versions(self.NEW_CLIENT), [self.MODERN_BUILD])
+        self.assertEqual(self.get_detail_versions(self.NEW_CLIENT), [self.MODERN_BUILD])
+        self.assertEqual(self.get_listed_versions(self.NEW_CLIENT), [self.MODERN_BUILD])
+
+    def test_other_user_agents_get_everything(self):
+        everything = [self.LEGACY_BUILD, self.MODERN_BUILD]
+        self.assertEqual(self.get_detail_versions("curl/8.9.1"), everything)
+        self.assertEqual(self.get_detail_versions(""), everything)
+
+
 class TestClientVersion(TestCase):
     def test_client_user_agent(self):
         self.assertEqual(get_client_version_number("Lutris 0.5.22"), 5022000)
