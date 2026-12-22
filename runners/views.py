@@ -11,7 +11,15 @@ from rest_framework.response import Response
 
 from common.permissions import IsAdminOrReadOnly
 from hardware.models import get_hardware_features
-from runners.models import Library, Runner, RunnerVersion, Runtime, RuntimeComponent
+from runners.models import (
+    NO_VERSION_LIMIT,
+    Library,
+    Runner,
+    RunnerRuntime,
+    RunnerVersion,
+    Runtime,
+    RuntimeComponent,
+)
 from runners.serializers import (
     CLIENT_VERSION_CONTEXT,
     LibrarySerializer,
@@ -63,6 +71,11 @@ class RunnerUploadView(generics.CreateAPIView):
     parser_classes = (MultiPartParser, FormParser)
     permission_classes = (IsAdminOrReadOnly,)
 
+    # Optional fields: the runtime the build is made for, and the first client
+    # version it is delivered to
+    RUNTIME_FIELD = "runtime"
+    MIN_CLIENT_VERSION_FIELD = "min_client_version"
+
     @staticmethod
     def upload(request):
         """Handles the file upload
@@ -92,11 +105,29 @@ class RunnerUploadView(generics.CreateAPIView):
             url = request.data["url"]
         else:
             url = self.upload(request)
+        runtime = request.data.get(self.RUNTIME_FIELD, RunnerRuntime.HOST)
+        if runtime not in RunnerRuntime.values:
+            return Response(
+                {self.RUNTIME_FIELD: f"Unknown runtime '{runtime}'"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        min_version = NO_VERSION_LIMIT
+        min_client_version = request.data.get(self.MIN_CLIENT_VERSION_FIELD)
+        if min_client_version:
+            try:
+                min_version = get_version_number(min_client_version)
+            except ValueError:
+                return Response(
+                    {self.MIN_CLIENT_VERSION_FIELD: "Expected a client version like 0.5.23"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         runner_version = RunnerVersion.objects.create(
             runner=runner,
             version=request.data["version"],
             architecture=request.data["architecture"],
             url=url,
+            runtime=runtime,
+            min_version=min_version,
         )
         runner_version.save()
 

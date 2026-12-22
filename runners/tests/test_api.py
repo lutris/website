@@ -50,6 +50,30 @@ class TestApi(TestCase):
         self.assertEqual(response.status_code, 201)
         response_data = json.loads(response.content.decode())
         self.assertIn("lutris-runner.dummy", response_data["versions"][0]["url"])
+        self.assertEqual(response_data["versions"][0]["runtime"], models.RunnerRuntime.HOST)
+
+    def upload_build(self, **fields):
+        self.assertTrue(self.client.login(username="admin", password="admin"))
+        data = {**self.runner_version_data, "url": "https://example.com/wine.tar.xz", **fields}
+        return self.client.post(self.runner_upload_url, data, format="multipart")
+
+    def test_can_upload_a_build_for_a_runtime(self):
+        response = self.upload_build(runtime="steamrt4", min_client_version="0.5.24")
+        self.assertEqual(response.status_code, 201)
+        version = models.RunnerVersion.objects.get(runner=self.runner)
+        self.assertEqual(version.runtime, models.RunnerRuntime.STEAMRT4)
+        self.assertEqual(version.min_version, 5024000)
+        self.assertFalse(version.default)
+
+    def test_unknown_runtimes_are_rejected(self):
+        response = self.upload_build(runtime="scout")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(models.RunnerVersion.objects.exists())
+
+    def test_invalid_client_versions_are_rejected(self):
+        response = self.upload_build(min_client_version="next")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(models.RunnerVersion.objects.exists())
 
 
 class TestRuntimeApi(TestCase):
