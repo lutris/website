@@ -27,7 +27,7 @@ class RunnerSerializer(serializers.ModelSerializer):
 class RuntimeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Runtime
-        fields = ("id", "name", "created_at", "architecture", "url")
+        fields = ("id", "name", "created_at", "architecture", "url", "version", "versioned")
 
 
 class RuntimeComponentSerializer(serializers.ModelSerializer):

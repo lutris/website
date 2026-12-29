@@ -2,6 +2,7 @@
 import os
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.http import Http404
 from django.utils import timezone
 from rest_framework import filters, generics, status, views
@@ -238,6 +239,38 @@ class RuntimeDetailView(generics.RetrieveAPIView):
         component.url = url
         component.save()
         return Response("", status=status.HTTP_201_CREATED)
+
+
+class RuntimeUpdateView(views.APIView):
+    """Point a runtime at the archive of a new version. Clients are given the
+    new archive right away."""
+
+    parser_classes = (MultiPartParser, FormParser)
+    permission_classes = (IsAdminOrReadOnly,)
+
+    URL_FIELD = "url"
+    # Optional: runtimes that aren't versioned keep theirs for reference only
+    VERSION_FIELD = "version"
+
+    def patch(self, request, pk):
+        runtime = Runtime.objects.filter(pk=pk).first()
+        if not runtime:
+            raise Http404
+        url = request.data.get(self.URL_FIELD)
+        if not url:
+            return Response(
+                {self.URL_FIELD: "This field is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        runtime.url = url
+        if self.VERSION_FIELD in request.data:
+            runtime.version = request.data[self.VERSION_FIELD]
+        try:
+            runtime.full_clean()
+        except ValidationError as ex:
+            return Response(ex.message_dict, status=status.HTTP_400_BAD_REQUEST)
+        runtime.save()
+        return Response(RuntimeSerializer(runtime).data)
 
 
 class RuntimeVersions(views.APIView):

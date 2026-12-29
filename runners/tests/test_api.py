@@ -1,5 +1,6 @@
 import json
 import os
+from urllib.parse import urlencode
 
 from django.test import TestCase
 from django.urls import reverse
@@ -88,6 +89,83 @@ class TestRuntimeApi(TestCase):
 
     def test_unknown_runtime_detail_returns_404(self):
         response = self.client.get(reverse("runtime_detail", kwargs={"name": "nope"}))
+        self.assertEqual(response.status_code, 404)
+
+    def test_runtime_list_exposes_versions(self):
+        response = self.client.get(reverse("runtime_list"), HTTP_USER_AGENT="lutris-buildbot")
+        runtimes = {runtime["id"]: runtime for runtime in response.json()}
+        self.assertEqual(runtimes[self.latest_dxvk.id]["version"], "v2.7")
+        self.assertFalse(runtimes[self.latest_dxvk.id]["versioned"])
+
+
+class TestRuntimeUpdateApi(TestCase):
+    NEW_URL = "https://example.com/dxvk-v3.0.tar.xz"
+
+    def setUp(self):
+        create_admin()
+        self.legacy_dxvk = models.Runtime.objects.create(name="dxvk", version="v1.10.3")
+        self.dxvk = models.Runtime.objects.create(
+            name="dxvk", version="v2.7", versioned=True, url="https://example.com/dxvk-v2.7.tar.xz"
+        )
+        self.update_url = reverse("runtime_update", kwargs={"pk": self.dxvk.id})
+
+    def update(self, data, url=None):
+        self.assertTrue(self.client.login(username="admin", password="admin"))
+        return self.client.patch(
+            url or self.update_url,
+            urlencode(data),
+            content_type="application/x-www-form-urlencoded",
+        )
+
+    def test_anonymous_users_cant_update_runtimes(self):
+        response = self.client.patch(
+            self.update_url,
+            urlencode({"url": self.NEW_URL}),
+            content_type="application/x-www-form-urlencoded",
+        )
+        self.assertIn(response.status_code, (401, 403))
+        self.dxvk.refresh_from_db()
+        self.assertEqual(self.dxvk.version, "v2.7")
+
+    def test_can_point_a_runtime_at_a_new_version(self):
+        created_at = self.dxvk.created_at
+        response = self.update({"url": self.NEW_URL, "version": "v3.0"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["version"], "v3.0")
+        self.dxvk.refresh_from_db()
+        self.assertEqual(self.dxvk.url, self.NEW_URL)
+        self.assertEqual(self.dxvk.version, "v3.0")
+        self.assertTrue(self.dxvk.versioned)
+        # Clients compare this date with their copy of runtimes that aren't versioned
+        self.assertGreater(self.dxvk.created_at, created_at)
+
+    def test_other_runtimes_of_the_same_name_are_left_alone(self):
+        self.update({"url": self.NEW_URL, "version": "v3.0"})
+        self.legacy_dxvk.refresh_from_db()
+        self.assertEqual(self.legacy_dxvk.version, "v1.10.3")
+
+    def test_version_is_kept_when_not_given(self):
+        response = self.update({"url": self.NEW_URL})
+        self.assertEqual(response.status_code, 200)
+        self.dxvk.refresh_from_db()
+        self.assertEqual(self.dxvk.version, "v2.7")
+
+    def test_url_is_required(self):
+        response = self.update({"version": "v3.0"})
+        self.assertEqual(response.status_code, 400)
+        self.dxvk.refresh_from_db()
+        self.assertEqual(self.dxvk.version, "v2.7")
+
+    def test_invalid_urls_are_rejected(self):
+        response = self.update({"url": "not a url", "version": "v3.0"})
+        self.assertEqual(response.status_code, 400)
+        self.dxvk.refresh_from_db()
+        self.assertEqual(self.dxvk.version, "v2.7")
+
+    def test_unknown_runtime_returns_404(self):
+        response = self.update(
+            {"url": self.NEW_URL}, url=reverse("runtime_update", kwargs={"pk": self.dxvk.id + 100})
+        )
         self.assertEqual(response.status_code, 404)
 
 
