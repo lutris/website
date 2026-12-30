@@ -76,6 +76,42 @@ class TestApi(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(models.RunnerVersion.objects.exists())
 
+    def get_builds(self, user_agent):
+        response = self.client.get(self.runner_url, HTTP_USER_AGENT=user_agent)
+        return sorted(
+            (version["version"], version["architecture"], version["runtime"])
+            for version in response.json()["versions"]
+        )
+
+    def test_a_build_for_newer_clients_replaces_the_older_build_of_the_version(self):
+        version = self.runner_version_data["version"]
+        host = models.RunnerRuntime.HOST.value
+        for other_version, architecture in (
+            (version, "i386"),
+            ("1.6", "i386"),
+            (version, "x86_64"),
+        ):
+            models.RunnerVersion.objects.create(
+                runner=self.runner, version=other_version, architecture=architecture
+            )
+        response = self.upload_build(runtime="steamrt4", min_client_version="0.6.0")
+        self.assertEqual(response.status_code, 201)
+        other_builds = [("1.6", "i386", host), (version, "x86_64", host)]
+        self.assertEqual(
+            self.get_builds("Lutris 0.6.0"),
+            sorted([*other_builds, (version, "i386", models.RunnerRuntime.STEAMRT4.value)]),
+        )
+        self.assertEqual(
+            self.get_builds("Lutris 0.5.23"), sorted([*other_builds, (version, "i386", host)])
+        )
+
+    def test_builds_for_every_client_leave_the_other_builds_alone(self):
+        models.RunnerVersion.objects.create(runner=self.runner, **self.runner_version_data)
+        self.assertEqual(self.upload_build().status_code, 201)
+        self.assertFalse(
+            models.RunnerVersion.objects.exclude(max_version=models.NO_VERSION_LIMIT).exists()
+        )
+
 
 class TestRuntimeApi(TestCase):
     def setUp(self):

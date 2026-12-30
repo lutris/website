@@ -28,6 +28,15 @@ class ClientVersionQuerySet(models.QuerySet):
             models.Q(max_version=NO_VERSION_LIMIT) | models.Q(max_version__gte=version_number)
         )
 
+    def stop_before(self, version_number):
+        """Stop delivering the items to clients of the given version number and later.
+        Items that are only delivered from that version on are left alone."""
+        return (
+            self.for_client(version_number)
+            .filter(min_version__lt=version_number)
+            .update(max_version=version_number - 1)
+        )
+
 
 class Runner(models.Model):
     """Model definition for the runners"""

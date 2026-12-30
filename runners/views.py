@@ -131,6 +131,12 @@ class RunnerUploadView(generics.CreateAPIView):
             min_version=min_version,
         )
         runner_version.save()
+        if min_version:
+            # A client can't tell two builds of the same version apart: the ones made
+            # for older clients are no longer delivered to the clients that get this one.
+            runner.runner_versions.filter(
+                version=runner_version.version, architecture=runner_version.architecture
+            ).exclude(pk=runner_version.pk).stop_before(min_version)
 
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
