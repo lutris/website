@@ -25,6 +25,7 @@ from runners.serializers import (
     CLIENT_VERSION_CONTEXT,
     LibrarySerializer,
     RunnerSerializer,
+    RunnerVersionSerializer,
     RuntimeDetailSerializer,
     RuntimeSerializer,
 )
@@ -144,6 +145,37 @@ class RunnerUploadView(generics.CreateAPIView):
             ).exclude(pk=runner_version.pk).stop_before(min_version)
 
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+class RunnerDefaultView(views.APIView):
+    """Make a build the default one of its runner, for the clients it is delivered to"""
+
+    parser_classes = (MultiPartParser, FormParser)
+    permission_classes = (IsAdminOrReadOnly,)
+
+    VERSION_FIELD = "version"
+    ARCHITECTURE_FIELD = "architecture"
+    # Optional: builds run on the host unless stated otherwise
+    RUNTIME_FIELD = RunnerUploadView.RUNTIME_FIELD
+
+    def post(self, request, slug):
+        missing_fields = {
+            field: "This field is required."
+            for field in (self.VERSION_FIELD, self.ARCHITECTURE_FIELD)
+            if not request.data.get(field)
+        }
+        if missing_fields:
+            return Response(missing_fields, status=status.HTTP_400_BAD_REQUEST)
+        runner_version = RunnerVersion.objects.filter(
+            runner__slug=slug,
+            version=request.data[self.VERSION_FIELD],
+            architecture=request.data[self.ARCHITECTURE_FIELD],
+            runtime=request.data.get(self.RUNTIME_FIELD, RunnerRuntime.HOST),
+        ).first()
+        if not runner_version:
+            raise Http404
+        runner_version.make_default()
+        return Response(RunnerVersionSerializer(runner_version).data)
 
 
 def get_version_number(version):

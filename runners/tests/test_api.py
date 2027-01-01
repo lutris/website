@@ -114,6 +114,106 @@ class TestApi(TestCase):
         )
 
 
+class TestRunnerDefaultApi(TestCase):
+    ARCHITECTURE = "x86_64"
+    OLD_CLIENT = "Lutris 0.5.23"
+    NEW_CLIENT = "Lutris 0.6.0"
+    NEW_CLIENT_VERSION = 6000000
+
+    def setUp(self):
+        create_admin()
+        self.runner = models.Runner.objects.create(name="MAME", slug="mame")
+        self.default_url = reverse("runner_default", kwargs={"slug": "mame"})
+        self.old_default = self.create_build("0.258", default=True)
+        self.new_build = self.create_build(
+            "0.289", runtime=models.RunnerRuntime.STEAMRT4, min_version=self.NEW_CLIENT_VERSION
+        )
+
+    def create_build(self, version, **fields):
+        return models.RunnerVersion.objects.create(
+            runner=self.runner,
+            version=version,
+            **{"architecture": self.ARCHITECTURE, "url": "https://example.com/mame", **fields},
+        )
+
+    def make_default(self, build, **fields):
+        self.assertTrue(self.client.login(username="admin", password="admin"))
+        data = {
+            "version": build.version,
+            "architecture": build.architecture,
+            "runtime": build.runtime,
+            **fields,
+        }
+        return self.client.post(self.default_url, data, format="multipart")
+
+    def get_defaults(self, user_agent):
+        response = self.client.get(reverse("runtime_versions"), HTTP_USER_AGENT=user_agent)
+        return sorted(
+            (version["version"], version["architecture"], version["runtime"])
+            for version in response.json()["runners"]["mame"]
+        )
+
+    def test_anonymous_users_cant_change_the_default(self):
+        data = {"version": self.new_build.version, "architecture": self.ARCHITECTURE}
+        response = self.client.post(self.default_url, data, format="multipart")
+        self.assertEqual(response.status_code, 401)
+        self.new_build.refresh_from_db()
+        self.assertFalse(self.new_build.default)
+
+    def test_older_clients_keep_their_default(self):
+        other_architecture = self.create_build("0.258", architecture="i386", default=True)
+        response = self.make_default(self.new_build)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["default"])
+        host = models.RunnerRuntime.HOST.value
+        i386_default = (other_architecture.version, "i386", host)
+        self.assertEqual(
+            self.get_defaults(self.NEW_CLIENT),
+            sorted(
+                [i386_default, ("0.289", self.ARCHITECTURE, models.RunnerRuntime.STEAMRT4.value)]
+            ),
+        )
+        self.assertEqual(
+            self.get_defaults(self.OLD_CLIENT),
+            sorted([i386_default, ("0.258", self.ARCHITECTURE, host)]),
+        )
+
+    def test_the_previous_default_of_the_same_clients_is_no_longer_one(self):
+        previous = self.create_build(
+            "0.280",
+            runtime=models.RunnerRuntime.STEAMRT4,
+            min_version=self.NEW_CLIENT_VERSION,
+            default=True,
+        )
+        self.assertEqual(self.make_default(self.new_build).status_code, 200)
+        previous.refresh_from_db()
+        self.assertFalse(previous.default)
+        self.assertEqual(previous.max_version, models.NO_VERSION_LIMIT)
+        self.assertEqual(
+            self.get_defaults(self.NEW_CLIENT),
+            [("0.289", self.ARCHITECTURE, models.RunnerRuntime.STEAMRT4.value)],
+        )
+
+    def test_a_default_for_every_client_replaces_the_other_one(self):
+        build = self.create_build("0.260")
+        self.assertEqual(self.make_default(build).status_code, 200)
+        self.old_default.refresh_from_db()
+        self.assertFalse(self.old_default.default)
+        self.assertEqual(self.old_default.max_version, models.NO_VERSION_LIMIT)
+
+    def test_the_build_of_another_runtime_is_not_found(self):
+        response = self.make_default(self.new_build, runtime=models.RunnerRuntime.HOST.value)
+        self.assertEqual(response.status_code, 404)
+        self.new_build.refresh_from_db()
+        self.assertFalse(self.new_build.default)
+
+    def test_version_and_architecture_are_required(self):
+        self.assertTrue(self.client.login(username="admin", password="admin"))
+        response = self.client.post(self.default_url, {}, format="multipart")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(sorted(response.json()), ["architecture", "version"])
+
+
 class TestRuntimeApi(TestCase):
     def setUp(self):
         models.Runtime.objects.create(name="dxvk", version="v1.10.3")

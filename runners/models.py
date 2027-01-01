@@ -121,6 +121,20 @@ class RunnerVersion(models.Model):
     def full_version(self):
         return f"{self.version}-{self.architecture}"
 
+    def make_default(self):
+        """Make this build the default one of its runner for the clients it is
+        delivered to. The defaults it replaces remain the defaults of older clients."""
+        self.default = True
+        self.save()
+        other_defaults = self.runner.runner_versions.filter(
+            default=True, architecture=self.architecture
+        ).exclude(pk=self.pk)
+        if self.min_version:
+            # A client can't choose between two defaults: older clients keep theirs,
+            # which is no longer delivered to the clients that get this one.
+            other_defaults.stop_before(self.min_version)
+        other_defaults.for_client(self.min_version).update(default=False)
+
 
 class Runtime(models.Model):
     """Model class for runtime components"""
