@@ -6,6 +6,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from common.util import create_admin
+from hardware.models import Device, Feature, Generation, Vendor
 from runners import models
 from runners.views import ClientTooOld, get_client_version_number
 
@@ -245,6 +246,74 @@ class TestRuntimeClientVersionLimits(TestCase):
         expected = {"unlimited", "legacy", "modern"}
         self.assertEqual(self.get_listed_names("curl/8.9.1"), expected)
         self.assertEqual(self.get_version_names("curl/8.9.1"), expected)
+
+
+class TestRuntimeHardwareSupport(TestCase):
+    """Old GPUs get the last DXVK and VKD3D that run without Vulkan 1.3"""
+
+    USER_AGENT = "Lutris 0.5.23"
+    LEGACY_VERSIONS = {"dxvk": "v1.10.3", "vkd3d": "v2.6"}
+    MODERN_VERSIONS = {"dxvk": "v3.2.1", "vkd3d": "v3.2"}
+    LEGACY_GPU = "10de:1180 10de:0969"
+    MODERN_GPU = "1002:744c 1002:0e3b"
+    UNKNOWN_GPU = "8086:0412 8086:0412"
+
+    def setUp(self):
+        for versions in (self.LEGACY_VERSIONS, self.MODERN_VERSIONS):
+            for name, version in versions.items():
+                models.Runtime.objects.create(name=name, version=version, versioned=True)
+        self.create_gpu(self.LEGACY_GPU, ("Vulkan 1.2", "Direct3D 12"))
+        self.create_gpu(self.MODERN_GPU, ("Vulkan 1.3", "Direct3D 11", "Direct3D 12"))
+
+    @staticmethod
+    def create_gpu(pci_id, features):
+        vendor_id, device_id = pci_id.split()[0].split(":")
+        vendor = Vendor.objects.create(vendor_id=vendor_id, name=vendor_id)
+        generation = Generation.objects.create(vendor=vendor, name=device_id, year=2012)
+        for feature in features:
+            name, version = feature.rsplit(maxsplit=1)
+            generation.features.add(Feature.objects.create(name=name, version=version))
+        Device.objects.create(vendor=vendor, device_id=device_id, generation=generation)
+
+    def get_versions(self, **params):
+        response = self.client.get(
+            reverse("runtime_versions"), params, HTTP_USER_AGENT=self.USER_AGENT
+        )
+        self.assertEqual(response.status_code, 200)
+        return {name: runtime["version"] for name, runtime in response.json()["runtimes"].items()}
+
+    def test_vulkan_1_3_gets_the_modern_versions(self):
+        self.assertEqual(self.get_versions(vulkan_version="1.3.290"), self.MODERN_VERSIONS)
+        self.assertEqual(self.get_versions(vulkan_version="1.4.0"), self.MODERN_VERSIONS)
+
+    def test_older_vulkan_gets_the_legacy_versions(self):
+        self.assertEqual(self.get_versions(vulkan_version="1.2.175"), self.LEGACY_VERSIONS)
+
+    def test_vulkan_version_prevails_over_pci_ids(self):
+        self.assertEqual(
+            self.get_versions(vulkan_version="1.3.290", pci_ids=self.LEGACY_GPU),
+            self.MODERN_VERSIONS,
+        )
+        self.assertEqual(
+            self.get_versions(vulkan_version="1.2.175", pci_ids=self.MODERN_GPU),
+            self.LEGACY_VERSIONS,
+        )
+
+    def test_pci_ids_decide_without_a_vulkan_version(self):
+        self.assertEqual(self.get_versions(pci_ids=self.LEGACY_GPU), self.LEGACY_VERSIONS)
+        self.assertEqual(self.get_versions(pci_ids=self.MODERN_GPU), self.MODERN_VERSIONS)
+        self.assertEqual(
+            self.get_versions(vulkan_version="unknown", pci_ids=self.LEGACY_GPU),
+            self.LEGACY_VERSIONS,
+        )
+
+    def test_one_capable_gpu_is_enough(self):
+        pci_ids = ",".join((self.LEGACY_GPU, self.MODERN_GPU))
+        self.assertEqual(self.get_versions(pci_ids=pci_ids), self.MODERN_VERSIONS)
+
+    def test_unknown_hardware_gets_the_modern_versions(self):
+        self.assertEqual(self.get_versions(), self.MODERN_VERSIONS)
+        self.assertEqual(self.get_versions(pci_ids=self.UNKNOWN_GPU), self.MODERN_VERSIONS)
 
 
 class TestRunnerVersionClientVersionLimits(TestCase):

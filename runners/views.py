@@ -29,6 +29,11 @@ from runners.serializers import (
     RuntimeSerializer,
 )
 
+# Query parameter for the Vulkan version of the client, like 1.3.290
+VULKAN_VERSION_PARAM = "vulkan_version"
+# Major and minor numbers of the Vulkan version current DXVK and VKD3D need
+MODERN_VULKAN_VERSION = (1, 3)
+
 
 class ClientTooOld(APIException):
     status_code = 426
@@ -279,6 +284,51 @@ class RuntimeUpdateView(views.APIView):
         return Response(RuntimeSerializer(runtime).data)
 
 
+def parse_vulkan_version(version):
+    """Return the major and minor numbers of a Vulkan version like 1.3.290,
+    None if it isn't one"""
+    try:
+        major, minor = version.split(".")[:2]
+        return int(major), int(minor)
+    except ValueError:
+        return None
+
+
+def get_hardware_support(vulkan_version, gpus):
+    """Return the graphics APIs the client can use. The Vulkan version it reports
+    is the one its drivers expose: it decides alone. Its GPUs are only looked up
+    without one, and many are missing from the hardware database: what can't be
+    told is considered supported."""
+    if vulkan_version:
+        return {
+            "vulkan": True,
+            "vulkan_1_3": vulkan_version >= MODERN_VULKAN_VERSION,
+            "directx_11": True,
+            "directx_12": True,
+        }
+    hw_support = {
+        "vulkan": None,
+        "vulkan_1_3": None,
+        "directx_11": None,
+        "directx_12": None,
+    }
+    # An API is supported as soon as one of the GPUs supports it
+    for gpu_info in gpus.values():
+        if not gpu_info.get("features"):
+            continue
+        apis = [feature.split()[0] for feature in gpu_info["features"]]
+        versioned_apis = [" ".join(feature.split()[0:2]) for feature in gpu_info["features"]]
+        if not hw_support["vulkan"]:
+            hw_support["vulkan"] = "Vulkan" in apis
+        if not hw_support["vulkan_1_3"]:
+            hw_support["vulkan_1_3"] = "Vulkan 1.3" in versioned_apis
+        if not hw_support["directx_11"]:
+            hw_support["directx_11"] = "Direct3D 11" in versioned_apis
+        if not hw_support["directx_12"]:
+            hw_support["directx_12"] = hw_support["directx_11"] = "Direct3D 12" in versioned_apis
+    return {api: supported is not False for api, supported in hw_support.items()}
+
+
 class RuntimeVersions(views.APIView):
     def get(self, request):
         response = {
@@ -299,31 +349,8 @@ class RuntimeVersions(views.APIView):
                 response["gpus"][pci_id] = get_hardware_features(pci_id)
             except ValueError:
                 continue
-        hw_support = {
-            "vulkan": True,
-            "vulkan_1_3": True,
-            "directx_11": True,
-            "directx_12": True,
-        }
-        if response["gpus"]:
-            for gpu_info in response["gpus"].values():
-                if not gpu_info.get("features"):
-                    continue
-                apis = [feature.split()[0] for feature in gpu_info["features"]]
-                versioned_apis = [
-                    " ".join(feature.split()[0:2]) for feature in gpu_info["features"]
-                ]
-                if not hw_support["vulkan"]:
-                    hw_support["vulkan"] = "Vulkan" in apis
-                if not hw_support["vulkan_1_3"]:
-                    hw_support["vulkan_1_3"] = "Vulkan 1.3" in versioned_apis
-                if not hw_support["directx_11"]:
-                    hw_support["directx_11"] = "Direct3D 11" in versioned_apis
-                if not hw_support["directx_12"]:
-                    hw_support["directx_12"] = hw_support["directx_11"] = (
-                        "Direct3D 12" in versioned_apis
-                    )
-
+        vulkan_version = parse_vulkan_version(request.GET.get(VULKAN_VERSION_PARAM, ""))
+        hw_support = get_hardware_support(vulkan_version, response["gpus"])
         response["hw_support"] = hw_support
         for runner in Runner.objects.all():
             response["runners"][runner.slug] = [
